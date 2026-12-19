@@ -53,7 +53,17 @@ BACKOFF_MAX_SEC = 60.0
 stop_event = threading.Event()
 
 RE_WIRE_USED = re.compile(r"<WPCS-Counter Check>\s+OnWireUsed\b")
+RE_WIRE_LENGTH = re.compile(r"OnWireUsed\b.*?Length\s+(\d+)")
 RE_TRACE_UPTIME = re.compile(r"^\d+\.\s+(\d+(?:\.\d+)?)s\b")
+
+
+def _is_valid_wire_used(line: str) -> bool:
+    if not RE_WIRE_USED.search(line):
+        return False
+    m_len = RE_WIRE_LENGTH.search(line)
+    if m_len and int(m_len.group(1)) < 30:
+        return False
+    return True
 
 
 def now_str() -> str:
@@ -351,7 +361,7 @@ class G253Tracker:
             ev_prod, ev_shift = get_prod_date_and_shift(ev_dt)
             if ev_prod < prod_date_str:
                 break
-            if ev_prod == prod_date_str and RE_WIRE_USED.search(line):
+            if ev_prod == prod_date_str and _is_valid_wire_used(line):
                 self.shifts[ev_shift]["production_count"] += 1
                 added += 1
                 if ev_dt >= one_hr_ago:
@@ -497,25 +507,41 @@ class G253Tracker:
         try:
             size = tg.stat().st_size
             if size < self.trace_offset:
+                # TopWin rolled TraceGates.txt -> TraceGatesBack.txt; flush any unread tail first
+                tg_back = tg.parent / "TraceGatesBack.txt"
+                if tg_back.exists():
+                    try:
+                        b_size = tg_back.stat().st_size
+                        if b_size > self.trace_offset:
+                            with tg_back.open("rb") as bfh:
+                                bfh.seek(self.trace_offset)
+                                braw = bfh.read()
+                            for bline in braw.decode("utf-8", errors="replace").splitlines():
+                                if _is_valid_wire_used(bline):
+                                    added += 1
+                                    self._crimp_times.append(now_dt)
+                    except OSError:
+                        pass
                 self.trace_offset = 0
-            if size == self.trace_offset:
+            if size == self.trace_offset and added == 0:
                 self._prune_crimps(now_dt)
                 return False
 
-            with tg.open("rb") as fh:
-                fh.seek(self.trace_offset)
-                raw = fh.read()
-                last_nl = raw.rfind(b"\n")
-                if last_nl == -1:
-                    return False
-                chunk = raw[: last_nl + 1].decode("utf-8", errors="replace")
-                self.trace_offset += last_nl + 1
-                self.trace_size = size
-
-            for line in chunk.splitlines():
-                if RE_WIRE_USED.search(line):
-                    added += 1
-                    self._crimp_times.append(now_dt)
+            if size > self.trace_offset:
+                with tg.open("rb") as fh:
+                    fh.seek(self.trace_offset)
+                    raw = fh.read()
+                    last_nl = raw.rfind(b"\n")
+                    if last_nl != -1:
+                        chunk = raw[: last_nl + 1].decode("utf-8", errors="replace")
+                        self.trace_offset += last_nl + 1
+                        self.trace_size = size
+                        for line in chunk.splitlines():
+                            if _is_valid_wire_used(line):
+                                added += 1
+                                self._crimp_times.append(now_dt)
+                    elif added == 0:
+                        return False
         except OSError:
             return False
 
