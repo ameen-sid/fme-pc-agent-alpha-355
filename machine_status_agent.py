@@ -656,7 +656,13 @@ def build_payload(
         state_code = tracker.state_code
         state_name = tracker.state_name
 
-    shifts = tracker.shifts
+    shifts = {
+        sid: {
+            **s,
+            "production_count": max(0, int(s["production_count"]) - max(int(s["cfm_error_f"]), int(s["cfm_error_r"]))),
+        }
+        for sid, s in tracker.shifts.items()
+    }
     runtime_sec = round(sum(s["runtime_seconds"] for s in shifts.values()), 1)
     prod_day_total = sum(s["production_count"] for s in shifts.values())
     err_f_total = sum(s["cfm_error_f"] for s in shifts.values())
