@@ -77,6 +77,35 @@ def has_console() -> bool:
         return False
 
 
+def open_shared_read(path: Path):
+    """Open a file for binary reading with FILE_SHARE_READ|WRITE|DELETE on Windows."""
+    if os.name == "nt":
+        try:
+            import msvcrt
+            GENERIC_READ = 0x80000000
+            FILE_SHARE_ALL = 0x00000001 | 0x00000002 | 0x00000004
+            OPEN_EXISTING = 3
+            FILE_ATTRIBUTE_NORMAL = 0x00000080
+            INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
+            kernel32 = ctypes.windll.kernel32
+            kernel32.CreateFileW.restype = ctypes.c_void_p
+            handle = kernel32.CreateFileW(
+                str(path),
+                GENERIC_READ,
+                FILE_SHARE_ALL,
+                None,
+                OPEN_EXISTING,
+                FILE_ATTRIBUTE_NORMAL,
+                None,
+            )
+            if handle is not None and handle != INVALID_HANDLE_VALUE:
+                fd = msvcrt.open_osfhandle(handle, os.O_RDONLY)
+                return os.fdopen(fd, "rb")
+        except OSError:
+            pass
+    return path.open("rb")
+
+
 def is_pid_alive(pid: int) -> bool:
     """Check whether a Windows process with the given PID is currently running."""
     if pid <= 0 or pid == os.getpid():
@@ -513,7 +542,7 @@ class G253Tracker:
                     try:
                         b_size = tg_back.stat().st_size
                         if b_size > self.trace_offset:
-                            with tg_back.open("rb") as bfh:
+                            with open_shared_read(tg_back) as bfh:
                                 bfh.seek(self.trace_offset)
                                 braw = bfh.read()
                             for bline in braw.decode("utf-8", errors="replace").splitlines():
@@ -528,7 +557,7 @@ class G253Tracker:
                 return False
 
             if size > self.trace_offset:
-                with tg.open("rb") as fh:
+                with open_shared_read(tg) as fh:
                     fh.seek(self.trace_offset)
                     raw = fh.read()
                     last_nl = raw.rfind(b"\n")
